@@ -42,9 +42,23 @@ void Accelerometer::calibrate() {
 }
 
 void Accelerometer::readWire() {
-  values.x = ((int16_t)Wire.read() << 8) | Wire.read();
-  values.y = ((int16_t)Wire.read() << 8) | Wire.read();
-  values.z = ((int16_t)Wire.read() << 8) | Wire.read();
+  // Read two bytes per axis and combine into signed 16-bit values explicitly
+  uint8_t hi, lo;
+
+  hi = (uint8_t)Wire.read();
+  lo = (uint8_t)Wire.read();
+  int16_t rawX = (int16_t)((hi << 8) | lo);
+  values.x = rawX;
+
+  hi = (uint8_t)Wire.read();
+  lo = (uint8_t)Wire.read();
+  int16_t rawY = (int16_t)((hi << 8) | lo);
+  values.y = rawY;
+
+  hi = (uint8_t)Wire.read();
+  lo = (uint8_t)Wire.read();
+  int16_t rawZ = (int16_t)((hi << 8) | lo);
+  values.z = rawZ;
 
   // omzetting naar g-waarden zodat de hoekenberekening op fysieke waarden gebeurt
   const float accScale = 16384.0f; // LSB per g bij ±2g instellingen
@@ -59,20 +73,15 @@ void Accelerometer::update() {
 }
 
 float Accelerometer::calcPitch() {
-  // Noemer = sqrt(Ax^2 + Az^2)
-  float noemerpitch = f.x*f.x + f.z*f.z;
-  if (noemerpitch < 0.0001) noemerpitch = 0.0001; // geen deling door heel kleine getallen
-
-  // atan2 geeft hoek in rad, omzetten naar graden
-  // pitch als Y-as (voorover/achterover)
-  return atan2(f.y, sqrt(noemerpitch)) * 180.0 / M_PI;
+  // Pitch = rotatie rond Y-as. Gebruik X en Z componenten.
+  float denom = f.y*f.y + f.z*f.z;
+  if (denom < 0.0001f) denom = 0.0001f;
+  return atan2(f.x, sqrt(denom)) * 180.0f / M_PI;
 }
 
 float Accelerometer::calcRoll() {
-  // Noemer = sqrt(Ay^2 + Az^2)
-  float noemerroll = f.y*f.y + f.z*f.z;
-  if (noemerroll < 0.0001) noemerroll = 0.0001; // geen deling door heel kleine getallen
-  
-  // roll als X-as (links/rechts)
-  return atan2(-f.x, sqrt(noemerroll)) * 180.0 / M_PI;
+  // Roll = rotatie rond X-as. Gebruik Y en Z componenten.
+  float denom = f.x*f.x + f.z*f.z;
+  if (denom < 0.0001f) denom = 0.0001f;
+  return atan2(-f.y, sqrt(denom)) * 180.0f / M_PI;
 }

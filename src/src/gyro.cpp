@@ -3,8 +3,6 @@
 #include <Arduino.h>
 
 Gyro::Gyro(int mpuAddress) : MPU(mpuAddress) {
-  roll = 0;
-  pitch = 0;
   yaw = 0;
 }
 
@@ -29,19 +27,7 @@ void Gyro::calibrate() {
 }
 
 void Gyro::update(float deltatime) {
-  pitch = calcPitch(deltatime);
-  roll = calcRoll(deltatime);
   yaw = calcYaw(deltatime);
-}
-
-float Gyro::calcPitch(float deltatime) {
-  float hoekverandering = (values.x - offset.x) / 131.0f * deltatime;
-  return pitch + hoekverandering;
-}
-
-float Gyro::calcRoll(float deltatime) {
-  float hoekverandering = (values.y - offset.y) / 131.0f * deltatime;
-  return roll + hoekverandering;
 }
 
 float Gyro::calcYaw(float deltatime) {
@@ -50,7 +36,18 @@ float Gyro::calcYaw(float deltatime) {
 }
 
 void Gyro::readWire() {
-  values.x = ((int16_t)Wire.read() << 8) | Wire.read();
-  values.y = ((int16_t)Wire.read() << 8) | Wire.read();
-  values.z = ((int16_t)Wire.read() << 8) | Wire.read();
+  // Read two bytes per axis and combine into signed 16-bit values explicitly
+  uint8_t hi, lo;
+
+  hi = (uint8_t)Wire.read();
+  lo = (uint8_t)Wire.read();
+  values.x = (int16_t)((hi << 8) | lo);
+
+  hi = (uint8_t)Wire.read();
+  lo = (uint8_t)Wire.read();
+  values.y = (int16_t)((hi << 8) | lo);
+
+  hi = (uint8_t)Wire.read();
+  lo = (uint8_t)Wire.read();
+  values.z = (int16_t)((hi << 8) | lo);
 }

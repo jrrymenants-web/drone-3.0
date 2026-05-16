@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <math.h>
+#include <ArduinoJson.h>
 #include "vector.h"
 #include "deltatime.h"
 #include "gyro.h"
@@ -44,53 +45,35 @@ int targetPitch = 0;
 int targetRoll = 0;
 int targetYaw = 0;
 
+unsigned long lastCommandTime = 0;
+const unsigned long FAILSAFE_MS = 1000;
+const unsigned long LOOP_MICROS = 4000;
+
 #if defined(ARDUINO_ARCH_ESP32)
 const char *apSsid = "Drone-ESP32";
 
-String parseJsonString(const String &json, const char *key) {
-  int idx = json.indexOf(key);
-  if (idx < 0) return "";
-  idx = json.indexOf(':', idx);
-  if (idx < 0) return "";
-  idx++;
-  while (idx < json.length() && isSpace(json[idx])) idx++;
-  if (idx >= json.length() || json[idx] != '"') return "";
-  int start = idx + 1;
-  int end = json.indexOf('"', start);
-  if (end < 0) return "";
-  return json.substring(start, end);
-}
-
-float parseJsonFloat(const String &json, const char *key) {
-  int idx = json.indexOf(key);
-  if (idx < 0) return 0.0f;
-  idx = json.indexOf(':', idx);
-  if (idx < 0) return 0.0f;
-  idx++;
-  while (idx < json.length() && isSpace(json[idx])) idx++;
-  int end = idx;
-  while (end < json.length() && (isDigit(json[end]) || json[end] == '-' || json[end] == '+' || json[end] == '.')) end++;
-  return json.substring(idx, end).toFloat();
-}
-
-bool parseJsonBool(const String &json, const char *key) {
-  int idx = json.indexOf(key);
-  if (idx < 0) return false;
-  idx = json.indexOf(':', idx);
-  if (idx < 0) return false;
-  idx++;
-  while (idx < json.length() && isSpace(json[idx])) idx++;
-  if (json.startsWith("true", idx)) return true;
-  return false;
-}
-
 void handleWebSocketCommands(const String &message) {
-  String type = parseJsonString(message, "\"type\"");
-  if (type == "joystick") {
-    String stick = parseJsonString(message, "\"stick\"");
-    float x = parseJsonFloat(message, "\"x\"");
-    float y = parseJsonFloat(message, "\"y\"");
-    if (stick == "throttle") {
+  lastCommandTime = millis();
+
+  StaticJsonDocument<256> doc;
+  auto error = deserializeJson(doc, message);
+  if (error) {
+    Serial.print("JSON Parsing mislukt: ");
+    Serial.println(error.c_str());
+    return;
+  }
+
+  const char *type = doc["type"];
+  if (!type) {
+    return;
+  }
+
+  if (strcmp(type, "joystick") == 0) {
+    const char *stick = doc["stick"];
+    float x = doc["x"];
+    float y = doc["y"];
+
+    if (stick && strcmp(stick, "throttle") == 0) {
       targetYaw = int(x * 20.0f);
       userThrottle = constrain(int(((y + 100.0f) / 200.0f) * 255.0f), 0, 255);
       motorController.setTargets(targetPitch, targetRoll, targetYaw);
@@ -102,17 +85,17 @@ void handleWebSocketCommands(const String &message) {
       motorController.setTargets(targetPitch, targetRoll, targetYaw);
       Serial.printf("Flight joystick: pitch=%d roll=%d\n", targetPitch, targetRoll);
     }
-  } else if (type == "throttle") {
-    String direction = parseJsonString(message, "\"direction\"");
-    if (direction == "up") {
+  } else if (strcmp(type, "throttle") == 0) {
+    const char *direction = doc["direction"];
+    if (direction && strcmp(direction, "up") == 0) {
       userThrottle = min(userThrottle + 8, 255);
-    } else if (direction == "down") {
+    } else if (direction && strcmp(direction, "down") == 0) {
       userThrottle = max(userThrottle - 8, 0);
     }
     motorController.setThrottle(userThrottle);
     Serial.printf("Throttle: %d\n", userThrottle);
-  } else if (type == "power") {
-    bool power = parseJsonBool(message, "\"power\"");
+  } else if (strcmp(type, "power") == 0) {
+    bool power = doc["power"];
     isArmed = power;
     if (!isArmed) {
       motorController.stop();
@@ -139,8 +122,9 @@ void pitchandrollcalc() {
   float gyroRateX = ((float)gyro.values.x - gyro.offset.x) / 131.0f;
   float gyroRateY = ((float)gyro.values.y - gyro.offset.y) / 131.0f;
 
-  pitch = gyrobijdragen * (pitch + gyroRateX * dt.delta) + (1.0f - gyrobijdragen) * acc.pitch;
-  roll  = gyrobijdragen * (roll  + gyroRateY * dt.delta) + (1.0f - gyrobijdragen) * acc.roll;
+  // Use gyroRateY for pitch integration and gyroRateX for roll integration (axis mapping fixed)
+  pitch = gyrobijdragen * (pitch + gyroRateY * dt.delta) + (1.0f - gyrobijdragen) * acc.pitch;
+  roll  = gyrobijdragen * (roll  + gyroRateX * dt.delta) + (1.0f - gyrobijdragen) * acc.roll;
 }
 
 void webSocketEvent(uint8_t num, WStype_t type, uint8_t * payload, size_t length) {
@@ -176,14 +160,22 @@ void setup() {
   motorController.setTargets(targetPitch, targetRoll, targetYaw);
   motorController.setThrottle(userThrottle);
 
-  dt.init(); // delta tijd initialiseren  
+  dt.init(); // delta tijd initialiseren
+  lastCommandTime = millis();
   Serial.println("calibratie voltooid, veel plezier");
 }
 
 void loop() {
+  unsigned long loopStart = micros();
 #if defined(ARDUINO_ARCH_ESP32)
   webSocket.loop();
 #endif
+
+  if (isArmed && millis() - lastCommandTime > FAILSAFE_MS) {
+    isArmed = false;
+    motorController.stop();
+    Serial.println("Failsafe: geen commando ontvangen, uitgeschakeld");
+  }
 
   // Vraag 14 bytes van accelerometer + gyro
   dt.update(); // delta tijd bijwerken ALTIJD vóór sensorlezen
@@ -198,9 +190,9 @@ void loop() {
   Wire.read(); Wire.read();
   gyro.readWire();
   
-  // Bereken pitch en roll met de functies
+  // Bereken pitch en roll met de complementaire filter.
   acc.update();
-  gyro.update(dt.delta); // gyro waarden bijwerken en pitch en roll berekenen op basis van gyro
+  gyro.update(dt.delta); // gyro yaw bijwerken
   pitchandrollcalc();
 
   // Debug output niet elke keer printen om dt stabiel te houden
@@ -216,5 +208,10 @@ void loop() {
   }
 
   motorController.setThrottle(userThrottle);
-  motorController.update(gyro, pitch, roll);
+  motorController.update(gyro, pitch, roll, dt.delta);
+
+  unsigned long loopDuration = micros() - loopStart;
+  if (loopDuration < LOOP_MICROS) {
+    delayMicroseconds(LOOP_MICROS - loopDuration);
+  }
 }
